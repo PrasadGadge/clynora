@@ -71,3 +71,42 @@ class AppointmentCreate(AppointmentBase):
 class Appointment(AppointmentBase):
     id: str
     created_at: Optional[str] = None
+
+
+class DepartmentBase(BaseModel):
+    clinic_id: str
+    name: str
+    specialty_code: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    is_active: bool = True
+
+
+class DepartmentCreate(DepartmentBase):
+    id: Optional[str] = None
+
+
+class Department(DepartmentBase):
+    id: str
+    created_at: Optional[str] = None
+
+
+class ReferralAssignmentBase(BaseModel):
+    referral_id: str
+    target_clinic_id: Optional[str] = None
+    target_department_id: Optional[str] = None
+    assigned_clinician_id: Optional[str] = None
+    assignment_status: str = "assigned"
+    assigned_by_user_id: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class ReferralAssignmentCreate(ReferralAssignmentBase):
+    pass
+
+
+class ReferralAssignment(ReferralAssignmentBase):
+    id: int
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+

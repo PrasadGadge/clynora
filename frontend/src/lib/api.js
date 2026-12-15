@@ -111,8 +111,15 @@ export async function createReferral(rawText) {
   return data;
 }
 
-export async function listReferrals() {
-  const { data } = await http.get("/referrals");
+export async function listReferrals(params = {}) {
+  const queryParams = {};
+  if (params?.q && typeof params.q === "string" && params.q.trim()) {
+    queryParams.q = params.q.trim();
+  }
+  if (params?.status && typeof params.status === "string" && params.status !== "all" && params.status.trim()) {
+    queryParams.status = params.status.trim();
+  }
+  const { data } = await http.get("/referrals", { params: queryParams });
   return data;
 }
 
@@ -202,6 +209,26 @@ export async function updateAppointmentStatus(id, status) {
   const { data } = await http.patch(`/appointments/${id}/status`, null, {
     params: { status },
   });
+  return data;
+}
+
+export async function createManualReferral(payload) {
+  const { data } = await http.post("/referrals/manual", payload);
+  return data;
+}
+
+export async function linkPatient(referralId, patientId) {
+  const { data } = await http.post(`/referrals/${referralId}/link-patient`, { patient_id: patientId });
+  return data;
+}
+
+export async function unlinkPatient(referralId) {
+  const { data } = await http.post(`/referrals/${referralId}/unlink-patient`);
+  return data;
+}
+
+export async function assignReferral(referralId, assignmentData) {
+  const { data } = await http.post(`/referrals/${referralId}/assign`, assignmentData);
   return data;
 }
 

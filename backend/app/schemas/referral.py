@@ -13,7 +13,7 @@ weren't documented.
 """
 
 from __future__ import annotations
-from typing import Optional, Literal
+from typing import Any, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -62,6 +62,12 @@ class ExtractedReferral(BaseModel):
     recommendation: Recommendation = Field(default_factory=Recommendation)
 
 
+class SourceEvidence(BaseModel):
+    field_name: str
+    value: Any = None
+    source: Optional[str] = None
+
+
 class ValidationResult(BaseModel):
     missing_fields: list[str] = Field(default_factory=list)
     potential_conflicts: list[str] = Field(default_factory=list)
@@ -81,6 +87,7 @@ class ReferralRecord(BaseModel):
     raw_text: str
     extracted: ExtractedReferral
     validation: ValidationResult
+    source_evidence: dict[str, SourceEvidence] = Field(default_factory=dict)
     sbar: Optional[str] = None
     status: Literal[
         "created", "reviewed", "approved", "sent", "acknowledged", "closed", "rejected"
@@ -97,6 +104,10 @@ class ReferralRecord(BaseModel):
     created_by: Optional[str] = None
     assigned_to: Optional[str] = None
     clinic_id: Optional[str] = None
+    patient_id: Optional[str] = None
+    intake_source: Literal["manual", "ai", "ai_fallback", "demo"] = "manual"
+    ai_extraction_status: Optional[Literal["success", "failed", "unavailable", "malformed", "not_used"]] = None
+    is_demo: bool = False
 
 
 REQUIRED_FIELDS = [

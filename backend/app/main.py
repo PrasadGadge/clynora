@@ -10,11 +10,21 @@ from app.api.doctors import router as doctors_router
 from app.api.patients import router as patients_router
 from app.api.appointments import router as appointments_router
 from app import db
+from app.observability import (
+    setup_logging,
+    ObservabilityMiddleware,
+    get_request_id,
+    log_event,
+)
+
+# Ensure structured logging is initialized on module load
+setup_logging()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initializes the SQLite database and seeds default Pune data + demo accounts."""
+    setup_logging()
     db.init_db()
     yield
 
@@ -46,7 +56,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+app.add_middleware(ObservabilityMiddleware)
 
 
 @app.middleware("http")
@@ -64,11 +76,25 @@ async def add_security_headers(request: Request, call_next):
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """
     Centralized fallback so an unexpected error never leaks a stack trace or
-    internal implementation detail to the client. Anything that should return
-    a specific status/message raises HTTPException upstream and never reaches
-    this handler.
+    internal implementation detail to the client. Emits an operational error log
+    with safe fields only, and preserves correlation ID on the 500 response.
     """
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    req_id = get_request_id()
+    error_type = type(exc).__name__
+    if hasattr(request, "state"):
+        request.state.error_type = error_type
+    log_event(
+        logging.getLogger("clinbridge.api"),
+        logging.ERROR,
+        event="application_error",
+        error_type=error_type,
+        request_id=req_id,
+        method=request.method,
+        route=request.url.path,
+        status_code=500,
+    )
+    headers = {"X-Request-ID": req_id} if req_id else {}
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"}, headers=headers)
 
 
 app.include_router(auth_router)

@@ -110,9 +110,19 @@ def decode_token(token: str) -> dict:
 # ===== FastAPI dependencies =====
 
 class CurrentUser:
-    def __init__(self, username: str, role: str):
+    def __init__(
+        self,
+        username: str,
+        role: str,
+        clinician_id: Optional[str] = None,
+        clinic_id: Optional[str] = None,
+        is_demo: bool = False,
+    ):
         self.username = username
         self.role = role
+        self.clinician_id = clinician_id
+        self.clinic_id = clinic_id
+        self.is_demo = is_demo
 
 
 def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> CurrentUser:
@@ -135,7 +145,13 @@ def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(_be
     if record is None or not record.get("is_active"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account is inactive or no longer exists", headers={"WWW-Authenticate": "Bearer"})
 
-    return CurrentUser(username=record["username"], role=record["role"])
+    return CurrentUser(
+        username=record["username"],
+        role=record["role"],
+        clinician_id=record.get("clinician_id"),
+        clinic_id=record.get("clinic_id"),
+        is_demo=bool(record.get("is_demo")),
+    )
 
 
 def require_role(*allowed_roles: str):
