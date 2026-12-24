@@ -1,14 +1,19 @@
 from contextlib import asynccontextmanager
-import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+# Resolve dotenv/configuration before router imports can initialize auth.
+from app.config import load_settings
+
+load_settings()
+
 from app.api.auth import router as auth_router
 from app.api.referrals import router as referrals_router
 from app.api.clinics import router as clinics_router
 from app.api.doctors import router as doctors_router
 from app.api.patients import router as patients_router
 from app.api.appointments import router as appointments_router
+from app.api.demo import router as demo_router
 from app import db
 from app.observability import (
     setup_logging,
@@ -24,6 +29,9 @@ setup_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initializes the SQLite database and seeds default Pune data + demo accounts."""
+    # Parse and validate again at startup so invalid deployment configuration
+    # prevents the service from accepting requests. The signing key is never logged.
+    load_settings()
     setup_logging()
     db.init_db()
     yield
@@ -44,10 +52,7 @@ def _allowed_origins() -> list[str]:
     to common local dev origins only -- never "*" -- so a forgotten env var
     fails safe (rejects unknown origins) rather than fails open.
     """
-    raw = os.getenv("ALLOWED_ORIGINS")
-    if raw:
-        return [o.strip() for o in raw.split(",") if o.strip()]
-    return ["http://localhost:3000", "http://127.0.0.1:3000"]
+    return load_settings().allowed_origins
 
 
 app.add_middleware(
@@ -103,6 +108,7 @@ app.include_router(clinics_router)
 app.include_router(doctors_router)
 app.include_router(patients_router)
 app.include_router(appointments_router)
+app.include_router(demo_router)
 
 
 @app.get("/health")

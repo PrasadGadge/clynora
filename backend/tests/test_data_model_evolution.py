@@ -37,6 +37,7 @@ def isolated_db(monkeypatch):
         temp_path = f.name
 
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{temp_path}")
+    monkeypatch.setenv("CLINBRIDGE_ENVIRONMENT", "test")
     db.init_db()
     yield temp_path
 

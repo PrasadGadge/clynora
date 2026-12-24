@@ -14,8 +14,8 @@ body {
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background: #F5F0E8;
-    color: #1E241F;
+    background: #f3f6f5;
+    color: #182a29;
 }
 
 .font-serif-display {
@@ -29,36 +29,53 @@ code, .font-mono {
 
 @layer base {
     :root {
-        /* ClinBridge palette — forest green + warm cream (matches reference site) */
-        --cb-cream: 40 45% 94%;      /* #F5F0E8 warm page background */
-        --cb-cream-alt: 40 30% 90%;  /* subtle card / section alt */
-        --cb-forest: 152 40% 20%;    /* #1E4634 headings + primary */
-        --cb-forest-600: 152 38% 28%;/* #2F6B4F primary buttons */
-        --cb-forest-500: 152 30% 38%;
-        --cb-ink: 150 15% 12%;       /* body text */
-        --cb-muted: 30 10% 40%;      /* secondary text */
-        --cb-hairline: 30 15% 82%;   /* subtle borders */
+        --cb-canvas: #f3f6f5;
+        --cb-surface: #ffffff;
+        --cb-surface-subtle: #f7f9f8;
+        --cb-ink: #182a29;
+        --cb-ink-soft: #3f5351;
+        --cb-muted: #667875;
+        --cb-border: #dce6e3;
+        --cb-border-strong: #c6d5d1;
+        --cb-primary: #176b60;
+        --cb-primary-hover: #10574e;
+        --cb-primary-soft: #e6f2ef;
+        --cb-accent: #d6e7e3;
+        --cb-info: #285d7d;
+        --cb-info-soft: #edf5f9;
+        --cb-warning: #8a5a12;
+        --cb-warning-soft: #fbf4e6;
+        --cb-danger: #a33c37;
+        --cb-danger-soft: #fbefee;
+        --cb-focus: #0a7f70;
 
-        --background: 40 45% 94%;
-        --foreground: 150 15% 12%;
+        /* shadcn-compatible semantic tokens retained for existing primitives */
+        --cb-cream: 160 18% 96%;
+        --cb-cream-alt: 155 16% 93%;
+        --cb-forest: 174 42% 25%;
+        --cb-forest-600: 173 64% 26%;
+        --cb-forest-500: 172 42% 38%;
+        --cb-hairline: 160 18% 88%;
+        --background: 160 18% 96%;
+        --foreground: 176 25% 13%;
         --card: 0 0% 100%;
         --card-foreground: 150 15% 12%;
         --popover: 0 0% 100%;
         --popover-foreground: 150 15% 12%;
-        --primary: 152 38% 28%;
-        --primary-foreground: 40 45% 96%;
-        --secondary: 40 30% 90%;
-        --secondary-foreground: 152 40% 20%;
-        --muted: 40 30% 90%;
-        --muted-foreground: 30 10% 40%;
-        --accent: 152 30% 85%;
-        --accent-foreground: 152 40% 20%;
-        --destructive: 0 65% 45%;
+        --primary: 173 64% 26%;
+        --primary-foreground: 0 0% 100%;
+        --secondary: 155 16% 93%;
+        --secondary-foreground: 174 42% 25%;
+        --muted: 155 16% 93%;
+        --muted-foreground: 166 9% 45%;
+        --accent: 160 26% 90%;
+        --accent-foreground: 174 42% 25%;
+        --destructive: 4 49% 43%;
         --destructive-foreground: 0 0% 98%;
-        --border: 30 15% 82%;
-        --input: 30 15% 82%;
-        --ring: 152 38% 28%;
-        --radius: 0.6rem;
+        --border: 160 18% 88%;
+        --input: 160 18% 84%;
+        --ring: 173 64% 26%;
+        --radius: 0.55rem;
     }
 }
 
@@ -70,14 +87,14 @@ code, .font-mono {
 
 /* Utility for cream card look */
 .cb-card {
-    background: #fff;
-    border: 1px solid hsl(var(--cb-hairline));
-    border-radius: 0.75rem;
+    background: var(--cb-surface);
+    border: 1px solid var(--cb-border);
+    border-radius: 0.6rem;
 }
 .cb-cream-card {
-    background: #FBF6EE;
-    border: 1px solid hsl(var(--cb-hairline));
-    border-radius: 0.75rem;
+    background: var(--cb-surface-subtle);
+    border: 1px solid var(--cb-border);
+    border-radius: 0.6rem;
 }
 
 /* Header micro-badge (like "AI assists. Humans verify.") */
@@ -87,11 +104,11 @@ code, .font-mono {
     gap: 0.35rem;
     padding: 0.35rem 0.75rem;
     border-radius: 999px;
-    background: #E8EFE9;
-    color: #1E4634;
+    background: var(--cb-primary-soft);
+    color: var(--cb-primary-hover);
     font-size: 0.75rem;
     font-weight: 500;
-    border: 1px solid #D4E1D6;
+    border: 1px solid var(--cb-accent);
 }
 
 /* Emergent design internal helpers (kept from starter) */

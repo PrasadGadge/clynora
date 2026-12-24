@@ -14,6 +14,11 @@ crosses the external LLM boundary, while strictly preserving:
 import re
 from typing import List, Dict, NamedTuple
 
+# Version identifier for the sanitization ruleset. Recorded on Evidence V2
+# spans so offsets/excerpts can be traced to the exact masking behavior
+# that produced the source representation. Bump when rules change.
+SANITIZER_VERSION = "privacy-sanitizer-v1"
+
 
 class SanitizationResult(NamedTuple):
     sanitized_text: str
@@ -147,7 +152,7 @@ def sanitize_referral_text(raw_text: str) -> SanitizationResult:
 
     return SanitizationResult(
         sanitized_text=text,
-        detected_identifiers=list(set(detected)),
+        detected_identifiers=list(dict.fromkeys(detected)),
         replacements=replacements,
         warnings=warnings
     )

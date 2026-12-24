@@ -363,20 +363,26 @@ def test_unexpected_internal_exception_safe_visibility(client, log_capture):
 
 
 def test_provider_extraction_failed_structured_event(log_capture):
-    """Provider failure logs structured event with safe error_type and no raw text."""
+    """Provider failure logs structured event with safe category and no raw text."""
     provider = OpenRouterExtractionProvider()
 
+    # Phase 2D: a ValueError raised while building/sending the request is a
+    # permanent configuration/request failure — never retried.
     with patch.object(provider, "_request_extraction", side_effect=ValueError("Synthetic provider fault")):
         with pytest.raises(ValueError) as excinfo:
             provider.extract("Sanitized patient text without identifiers")
 
-    assert "Extraction failed after 3 attempts" in str(excinfo.value)
+    assert "Extraction failed (provider_config_error)" in str(excinfo.value)
+    assert excinfo.value.category == "provider_config_error"
+    assert excinfo.value.telemetry is not None
+    assert excinfo.value.telemetry.attempts == 1
+    assert excinfo.value.telemetry.outcome == "provider_config_error"
 
     provider_err_logs = [
         r for r in log_capture.parsed_records if r.get("event") == "provider_extraction_failed"
     ]
     assert len(provider_err_logs) >= 1
-    assert provider_err_logs[-1]["error_type"] == "ValueError"
+    assert provider_err_logs[-1]["error_category"] == "provider_config_error"
     for raw in log_capture.raw_records:
         assert "Sanitized patient text without identifiers" not in raw
 

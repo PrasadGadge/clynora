@@ -81,6 +81,8 @@ Seeded once, the first time the database is created (see `seed.py`):
 Shared password: value of `CLINBRIDGE_DEMO_PASSWORD` in `backend/.env`
 (defaults to `ClinBridgeDemo#2026` if unset).
 
+Demo accounts are seeded only in `development` and `test` environments. Staging and production require an explicitly provisioned user and a configured `CLINBRIDGE_SECRET_KEY`; the application refuses to start without a valid signing key. A generated signing key is available only for development/test and is stable for the process lifetime.
+
 ## Run locally
 
 ### Backend
@@ -96,7 +98,8 @@ source .venv/bin/activate
 
 pip install -r requirements.txt
 cp .env.example .env          # Windows: copy .env.example .env
-# ...then edit .env: set OPENROUTER_API_KEY, and ideally CLINBRIDGE_SECRET_KEY
+# ...then set OPENROUTER_API_KEY for external extraction.
+# Set CLINBRIDGE_SECRET_KEY to a random value of at least 32 bytes in staging/production.
 
 python seed.py                 # creates tables + seeds demo data (idempotent)
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000

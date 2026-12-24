@@ -1,299 +1,148 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
-import { listReferrals, MISSING_FIELD_LABEL } from "../lib/api";
+import { Link } from "react-router-dom";
+import { AlertCircle, ArrowRight, CheckCircle2, Clock3, FilePlus2, Files, RefreshCw, Send, XCircle } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
+import { listReferrals, STATUS_LABEL } from "../lib/api";
 import { TEST_IDS } from "../constants/testIds/clinbridge";
-import { StatusBadge, QualityBandBadge } from "../components/StatusBadges";
-import {
-  AlertTriangle, FileText, CheckCircle2, Clock, Send, Info, ArrowRight,
-  PackageCheck, Archive, AlertOctagon, Gauge, BarChart3, PieChart
-} from "lucide-react";
+import { StatusBadge } from "../components/StatusBadges";
+import { canCreateReferrals, formatReferralDate, getAttentionItems, getStatusCounts } from "./referralOperations";
 
-function StatCard({ label, value, Icon, tone = "slate", testId }) {
-  const tones = {
-    slate: "text-slate-700 bg-slate-50",
-    sky: "text-sky-700 bg-sky-50",
-    emerald: "text-emerald-700 bg-emerald-50",
-    amber: "text-amber-700 bg-amber-50",
-    rose: "text-rose-700 bg-rose-50",
-    indigo: "text-indigo-700 bg-indigo-50",
-  };
+function DashboardSkeleton() {
   return (
-    <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-sm" data-testid={testId}>
-      <div className="flex items-center justify-between">
-        <div className={`h-9 w-9 rounded-lg grid place-items-center ${tones[tone]}`}>
-          <Icon className="h-4 w-4" />
-        </div>
-      </div>
-      <div className="mt-4 text-3xl font-semibold tracking-tight text-slate-900 font-mono">{value}</div>
-      <div className="mt-1 text-xs text-slate-500 uppercase tracking-wider">{label}</div>
+    <div className="ops-dashboard" aria-label="Loading dashboard" aria-busy="true" data-testid="dashboard-loading">
+      <div className="ops-skeleton ops-skeleton--heading" />
+      <div className="ops-kpi-grid">{Array.from({ length: 5 }, (_, index) => <div className="ops-skeleton ops-skeleton--kpi" key={index} />)}</div>
+      <div className="ops-skeleton ops-skeleton--panel" />
+      <span className="sr-only">Loading referrals available to your account…</span>
     </div>
   );
 }
 
-const SLA_HOURS_AWAITING_ACK = 4;
+function KpiCard({ label, count, Icon, status }) {
+  return (
+    <Link className="ops-kpi" to={status ? `/app/referrals?status=${status}` : "/app/referrals"}>
+      <span className="ops-kpi__icon"><Icon aria-hidden="true" /></span>
+      <span className="ops-kpi__value">{count}</span>
+      <span className="ops-kpi__label">{label}</span>
+    </Link>
+  );
+}
 
-function hoursSince(isoString) {
-  if (!isoString) return null;
-  const then = new Date(isoString).getTime();
-  if (Number.isNaN(then)) return null;
-  return (Date.now() - then) / 3_600_000;
+function StatusDistribution({ referrals }) {
+  const { counts, unrecognized, total } = getStatusCounts(referrals);
+  return (
+    <section className="ops-panel" aria-labelledby="status-distribution-title">
+      <div className="ops-panel__header">
+        <div><p className="ops-eyebrow">WORKFLOW SNAPSHOT</p><h2 id="status-distribution-title">Referral status</h2></div>
+        <span className="ops-panel__meta">{total} visible</span>
+      </div>
+      {total === 0 ? <p className="ops-empty-inline">Status counts will appear when referrals are available.</p> : (
+        <>
+          <div className="ops-status-bar" role="img" aria-label={Object.entries(counts).map(([status, count]) => `${STATUS_LABEL[status]}: ${count}`).join(", ") + (unrecognized ? `, Unrecognized: ${unrecognized}` : "")}>
+            {Object.entries(counts).filter(([, count]) => count > 0).map(([status, count]) => (
+              <span key={status} className={`ops-status-bar__segment ops-status-bar__segment--${status}`} style={{ flexGrow: count }} />
+            ))}
+            {unrecognized > 0 && <span className="ops-status-bar__segment ops-status-bar__segment--other" style={{ flexGrow: unrecognized }} />}
+          </div>
+          <ul className="ops-status-legend">
+            {Object.entries(counts).map(([status, count]) => (
+              <li key={status}><span className={`ops-status-legend__dot ops-status-legend__dot--${status}`} /><span>{STATUS_LABEL[status]}</span><strong>{count}</strong></li>
+            ))}
+            {unrecognized > 0 && <li><span className="ops-status-legend__dot ops-status-legend__dot--other" /><span>Unrecognized status</span><strong>{unrecognized}</strong></li>}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+function AttentionPanel({ referrals, role }) {
+  const items = getAttentionItems(referrals, role);
+  return (
+    <section className="ops-panel" aria-labelledby="attention-title">
+      <div className="ops-panel__header"><div><p className="ops-eyebrow">ROLE-RELEVANT STATES</p><h2 id="attention-title">Workflow attention</h2></div></div>
+      <p className="ops-panel__description">Counts reflect visible referral states. Open a filtered register to review available records.</p>
+      {items.length === 0 ? <div className="ops-empty-inline">No referrals are currently in a workflow state relevant to your role.</div> : (
+        <ul className="ops-attention-list">
+          {items.map((item) => (
+            <li key={item.label}>
+              <span className="ops-attention-list__icon"><Clock3 aria-hidden="true" /></span>
+              <span className="ops-attention-list__copy"><strong>{item.label}</strong><small>{item.detail}</small></span>
+              <strong className="ops-attention-list__count">{item.count}</strong>
+              <Link className="ops-attention-list__link" to={`/app/referrals?status=${item.filterStatus}`}>Review<span className="sr-only"> {item.label.toLowerCase()}</span><ArrowRight aria-hidden="true" /></Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function RecentReferrals({ referrals }) {
+  const recent = [...referrals].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "")).slice(0, 6);
+  return (
+    <section className="ops-panel ops-recent" aria-labelledby="recent-referrals-title">
+      <div className="ops-panel__header"><div><p className="ops-eyebrow">LATEST INTAKE</p><h2 id="recent-referrals-title">Recently created</h2></div><Link className="ops-text-link" to="/app/referrals">View register <ArrowRight aria-hidden="true" /></Link></div>
+      {!recent.length ? <div className="ops-empty-inline">No referrals are available yet.</div> : (
+        <div className="ops-recent-list">
+          {recent.map((referral) => {
+            return <Link className="ops-recent-row" key={referral.referral_id} to={`/app/referrals/${encodeURIComponent(referral.referral_id)}`}>
+              <span className="ops-recent-row__id">{referral.referral_id}</span>
+              <span className="ops-recent-row__destination">{referral.extracted?.recommendation?.referred_to || "Destination not documented"}</span>
+              <StatusBadge status={referral.status} />
+              <span className="ops-recent-row__date"><small>Created</small>{formatReferralDate(referral.created_at)}</span>
+            </Link>;
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export default function DashboardPage() {
-  const navigate = useNavigate();
-  const { data: referrals = [], isLoading, error } = useQuery({
+  const { user } = useAuth();
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["referrals"],
     queryFn: listReferrals,
     refetchOnMount: "always",
   });
 
-  const overdueCount = referrals.filter((r) => {
-    if (r.status !== "sent") return false;
-    const h = hoursSince(r.sent_at);
-    return h !== null && h > SLA_HOURS_AWAITING_ACK;
-  }).length;
+  if (isLoading && !data) return <DashboardSkeleton />;
+  if (error && !data) {
+    const unauthorized = error?.response?.status === 401 || error?.response?.status === 403;
+    return <main className="ops-dashboard" data-testid={TEST_IDS.dashboardRoot}>
+      <div className="ops-page-heading"><p className="ops-eyebrow">OVERVIEW</p><h1>Operational overview</h1></div>
+      <section className="ops-error" role="alert" data-testid={TEST_IDS.errorState}><AlertCircle aria-hidden="true" /><div><strong>{unauthorized ? "Referral access is unavailable" : "Dashboard data could not be loaded"}</strong><p>{unauthorized ? "Your account is not authorized to view this referral data. Contact your administrator if you believe this is incorrect." : "ClinBridge could not retrieve referrals available to your account."}</p>{!unauthorized && <button type="button" onClick={() => refetch()}><RefreshCw aria-hidden="true" /> Try again</button>}</div></section>
+    </main>;
+  }
 
-  const scores = referrals.map((r) => r.validation?.quality_score).filter((s) => typeof s === "number");
-  const avgQuality = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
-
-  // Quality distribution calculation
-  const readyCount = referrals.filter((r) => r.validation?.band === "ready_for_review").length;
-  const needsInfoCount = referrals.filter((r) => r.validation?.band === "needs_information").length;
-  const requiresAttentionCount = referrals.filter((r) => r.validation?.band === "requires_attention").length;
-
-  // Missing fields aggregation
-  const missingCounts = {};
-  referrals.forEach((r) => {
-    (r.validation?.missing_fields || []).forEach((f) => {
-      missingCounts[f] = (missingCounts[f] || 0) + 1;
-    });
-  });
-  const topMissing = Object.entries(missingCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5);
-
-  const stats = {
-    total: referrals.length,
-    pending: referrals.filter((r) => r.status === "created" || r.status === "reviewed").length,
-    approved: referrals.filter((r) => r.status === "approved").length,
-    sent: referrals.filter((r) => r.status === "sent").length,
-    acknowledged: referrals.filter((r) => r.status === "acknowledged").length,
-    closed: referrals.filter((r) => r.status === "closed").length,
-    needsInfo: referrals.filter((r) => r.validation?.band === "needs_information" || r.validation?.band === "requires_attention").length,
-    conflicts: referrals.filter((r) => (r.validation?.potential_conflicts || []).length > 0).length,
-    overdue: overdueCount,
-    avgQuality,
-  };
-
-  const recent = [...referrals].reverse().slice(0, 8);
+  const referrals = data || [];
+  const { counts } = getStatusCounts(referrals);
+  const canCreate = canCreateReferrals(user.role);
 
   return (
-    <div data-testid={TEST_IDS.dashboardRoot} className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Dashboard</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Overview of clinical referrals, quality scoring, and closed-loop handover progress.
-          </p>
-        </div>
-        <Link
-          to="/app/new"
-          className="inline-flex items-center gap-2 rounded-full bg-[#2F6B4F] hover:bg-[#1E4634] text-white px-4 py-2 text-sm font-medium transition shadow-sm"
-        >
-          New Referral <ArrowRight className="h-4 w-4" />
-        </Link>
-      </div>
+    <div className="ops-dashboard" data-testid={TEST_IDS.dashboardRoot}>
+      <header className="ops-page-heading ops-page-heading--dashboard">
+        <div><p className="ops-eyebrow">CLINBRIDGE WORKSPACE</p><h1>Good day, {user.fullName || user.username}</h1><p className="ops-page-heading__description">Review the referrals and handovers available to your account.</p><p className="ops-scope-note">Based on referrals available to your account · {referrals.length} total</p></div>
+        <div className="ops-page-heading__actions">{isFetching && <span className="ops-updating" role="status">Updating…</span>}{canCreate && <Link className="cb-button cb-button--primary" to="/app/new"><FilePlus2 aria-hidden="true" /> New referral</Link>}</div>
+      </header>
 
-      {/* Stats grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
-        <StatCard label="Total referrals" value={stats.total} Icon={FileText} tone="slate" testId={TEST_IDS.statTotal} />
-        <StatCard label="Pending review" value={stats.pending} Icon={Clock} tone="amber" testId={TEST_IDS.statPending} />
-        <StatCard label="Approved" value={stats.approved} Icon={CheckCircle2} tone="emerald" testId={TEST_IDS.statApproved} />
-        <StatCard label="Sent" value={stats.sent} Icon={Send} tone="sky" testId={TEST_IDS.statSent} />
-        <StatCard label="Acknowledged" value={stats.acknowledged} Icon={PackageCheck} tone="indigo" />
-        <StatCard label="Closed" value={stats.closed} Icon={Archive} tone="slate" />
-        <StatCard label="Needs information" value={stats.needsInfo} Icon={Info} tone="amber" testId={TEST_IDS.statNeedsInfo} />
-        <StatCard label="Potential conflicts" value={stats.conflicts} Icon={AlertTriangle} tone="rose" testId={TEST_IDS.statConflicts} />
-        <StatCard label="Awaiting ack. overdue" value={stats.overdue} Icon={AlertOctagon} tone="rose" />
-        <StatCard label="Avg. documentation quality" value={stats.avgQuality === null ? "—" : `${stats.avgQuality}/100`} Icon={Gauge} tone="emerald" />
-      </div>
-
-      {/* Analytics Insights (Phase 8) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* Quality Distribution */}
-        <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <PieChart className="h-4 w-4 text-[#2F6B4F]" />
-              <h3 className="font-semibold text-sm text-slate-900">Documentation Quality Distribution</h3>
-            </div>
-            <span className="text-[11px] text-slate-500 font-mono">{referrals.length} referrals</span>
-          </div>
-          <div className="space-y-3">
-            <div>
-              <div className="flex justify-between text-xs font-medium mb-1">
-                <span className="text-emerald-700">Ready for Review (&ge;85)</span>
-                <span className="font-mono">{readyCount} ({referrals.length ? Math.round((readyCount / referrals.length) * 100) : 0}%)</span>
-              </div>
-              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-emerald-500 rounded-full transition-all"
-                  style={{ width: `${referrals.length ? (readyCount / referrals.length) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-            <div>
-              <div className="flex justify-between text-xs font-medium mb-1">
-                <span className="text-amber-700">Needs Information (60–84)</span>
-                <span className="font-mono">{needsInfoCount} ({referrals.length ? Math.round((needsInfoCount / referrals.length) * 100) : 0}%)</span>
-              </div>
-              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-amber-500 rounded-full transition-all"
-                  style={{ width: `${referrals.length ? (needsInfoCount / referrals.length) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-            <div>
-              <div className="flex justify-between text-xs font-medium mb-1">
-                <span className="text-rose-700">Requires Attention (&lt;60)</span>
-                <span className="font-mono">{requiresAttentionCount} ({referrals.length ? Math.round((requiresAttentionCount / referrals.length) * 100) : 0}%)</span>
-              </div>
-              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-rose-500 rounded-full transition-all"
-                  style={{ width: `${referrals.length ? (requiresAttentionCount / referrals.length) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Most Frequent Missing Fields */}
-        <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-[#2F6B4F]" />
-              <h3 className="font-semibold text-sm text-slate-900">Missing Information Frequencies</h3>
-            </div>
-            <span className="text-[11px] text-slate-500">Quality Gaps</span>
-          </div>
-          {topMissing.length === 0 ? (
-            <div className="text-xs text-slate-500 py-6 text-center italic">No missing information detected across referrals.</div>
-          ) : (
-            <div className="space-y-2.5">
-              {topMissing.map(([field, count]) => (
-                <div key={field} className="flex items-center justify-between text-xs">
-                  <span className="text-slate-700 font-medium">{MISSING_FIELD_LABEL[field] || field}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="h-1.5 w-24 bg-slate-100 rounded-full overflow-hidden">
-                      <span
-                        className="h-full bg-amber-500 block"
-                        style={{ width: `${Math.min(100, (count / (referrals.length || 1)) * 100)}%` }}
-                      />
-                    </span>
-                    <span className="font-mono text-slate-600 w-8 text-right">{count}x</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <p className="text-[11px] text-slate-500 -mt-3">
-        "Overdue" is a workflow SLA indicator (referrals sent more than {SLA_HOURS_AWAITING_ACK}h ago without acknowledgement) — not a clinical risk measure.
-        All metrics measure documentation quality and workflow timeliness, not clinical risk or patient outcomes.
-      </p>
-
-      {/* Recent referrals */}
-      <section className="bg-white border border-slate-200/80 rounded-xl shadow-sm">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-lg font-semibold tracking-tight text-slate-900">Recent Referrals</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Live data from the ClinBridge backend.</p>
-          </div>
-          <Link to="/app/referrals" className="text-sm text-[#1E4634] hover:text-[#2F6B4F] font-medium">
-            View all
-          </Link>
-        </div>
-
-        {isLoading && <div className="p-6 text-sm text-slate-500">Loading referrals…</div>}
-        {error && (
-          <div data-testid={TEST_IDS.errorState} className="p-6 text-sm text-rose-700 bg-rose-50 border-t border-rose-100">
-            Unable to load referrals. Please check the backend connection.
-          </div>
-        )}
-        {!isLoading && !error && recent.length === 0 && (
-          <div data-testid={TEST_IDS.emptyState} className="p-10 text-center">
-            <div className="text-slate-500 text-sm">No referrals yet.</div>
-            <Link
-              to="/app/new"
-              className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-[#1E4634] hover:text-[#2F6B4F]"
-            >
-              Create the first referral <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        )}
-        {!isLoading && !error && recent.length > 0 && (
-          <div className="overflow-x-auto" data-testid={TEST_IDS.recentReferralsTable}>
-            <table className="min-w-full text-sm">
-              <thead className="bg-slate-50/60 text-slate-500 text-xs uppercase tracking-wider">
-                <tr>
-                  <th className="text-left px-6 py-3 font-medium">Referral ID</th>
-                  <th className="text-left px-6 py-3 font-medium">Destination</th>
-                  <th className="text-left px-6 py-3 font-medium">Workflow status</th>
-                  <th className="text-left px-6 py-3 font-medium">Referral quality</th>
-                  <th className="text-left px-6 py-3 font-medium">Quality score</th>
-                  <th className="text-left px-6 py-3 font-medium">Signals</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {recent.map((r) => {
-                  const missing = r.validation?.missing_fields?.length || 0;
-                  const conflicts = r.validation?.potential_conflicts?.length || 0;
-                  return (
-                    <tr
-                      key={r.referral_id}
-                      data-testid={TEST_IDS.recentReferralRow}
-                      className="hover:bg-slate-50 cursor-pointer transition"
-                      onClick={() => navigate(`/app/referrals/${r.referral_id}`)}
-                    >
-                      <td className="px-6 py-3 font-mono text-slate-900 font-medium">
-                        <Link to={`/app/referrals/${r.referral_id}`} className="hover:text-[#2F6B4F]">
-                          {r.referral_id}
-                        </Link>
-                      </td>
-                      <td className="px-6 py-3 text-slate-700">
-                        {r.extracted?.recommendation?.referred_to || <span className="text-slate-400">Not documented</span>}
-                      </td>
-                      <td className="px-6 py-3"><StatusBadge status={r.status} /></td>
-                      <td className="px-6 py-3"><QualityBandBadge band={r.validation?.band} /></td>
-                      <td className="px-6 py-3 font-mono text-slate-800">{r.validation?.quality_score}/100</td>
-                      <td className="px-6 py-3 text-xs text-slate-600">
-                        <div className="flex flex-wrap gap-1.5">
-                          {missing > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5">
-                              <Info className="h-3 w-3" /> {missing} missing
-                            </span>
-                          )}
-                          {conflicts > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded bg-rose-50 text-rose-800 border border-rose-200 px-1.5 py-0.5">
-                              <AlertTriangle className="h-3 w-3" /> {conflicts} conflict{conflicts > 1 ? "s" : ""}
-                            </span>
-                          )}
-                          {missing === 0 && conflicts === 0 && <span className="text-slate-400">Clean</span>}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+      <section className="ops-kpi-grid" aria-label="Referral summary">
+        <KpiCard label="Visible referrals" count={referrals.length} Icon={Files} />
+        <KpiCard label="Created" count={counts.created} Icon={Clock3} status="created" />
+        <KpiCard label="Awaiting acknowledgement" count={counts.sent} Icon={Send} status="sent" />
+        <KpiCard label="Completed" count={counts.closed} Icon={CheckCircle2} status="closed" />
+        <KpiCard label="Rejected" count={counts.rejected} Icon={XCircle} status="rejected" />
       </section>
+
+      {error && data && <div className="ops-stale-note" role="status">Showing previously loaded referral data. Refresh failed; displayed counts may be out of date. <button type="button" onClick={() => refetch()}>Retry</button></div>}
+      <div className="ops-dashboard-grid">
+        <StatusDistribution referrals={referrals} />
+        <AttentionPanel referrals={referrals} role={user.role} />
+      </div>
+      <RecentReferrals referrals={referrals} />
+      {canCreate && !referrals.length && <div className="ops-create-note"><FilePlus2 aria-hidden="true" /><span>Start a handover by recording a new referral.</span><Link to="/app/new">Create referral <ArrowRight aria-hidden="true" /></Link></div>}
+      <p className="ops-workflow-note">“Sent” records an internal workflow state. External hospital delivery is not connected.</p>
     </div>
   );
 }

@@ -29,18 +29,21 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from typing import Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from app.config import load_settings
 
 # ===== Configuration =====
 
-SECRET_KEY = os.getenv("CLINBRIDGE_SECRET_KEY") or secrets.token_hex(32)
-TOKEN_TTL_SECONDS = int(os.getenv("CLINBRIDGE_SESSION_TTL_SECONDS", "28800"))  # 8h default
+# Configuration (including dotenv) is loaded before auth consumes settings.
+# Development fallback is process-stable; staging/production require a key.
+_SETTINGS = load_settings()
+SECRET_KEY = _SETTINGS.secret_key.get_secret_value()
+TOKEN_TTL_SECONDS = _SETTINGS.session_ttl_seconds
 PBKDF2_ITERATIONS = 200_000
 
 ROLES = ("admin", "referring_clinician", "receiving_clinician", "coordinator")

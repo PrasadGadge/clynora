@@ -1,0 +1,152 @@
+{
+  "version": "clinbridge-eval-v1.0",
+  "description": "Fictional synthetic referral extraction evaluation dataset. pending_clinical_review annotations; not clinician-approved ground truth.",
+  "annotation_status": "pending_clinical_review",
+  "total_examples": 112,
+  "categories": {
+    "clear_referral": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "clinical_shorthand": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "missing_information": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "explicit_negative": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "negated_statement": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "ambiguous_mention": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "contradictory_mentions": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "medication_allergy": {
+      "total": 8,
+      "development": 4,
+      "holdout": 4
+    },
+    "multiple_medications": {
+      "total": 8,
+      "development": 5,
+      "holdout": 3
+    },
+    "dosage_unit_variation": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "demographic_inconsistency": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "malformed_text": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "unsupported_statements": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    },
+    "multi_section": {
+      "total": 8,
+      "development": 6,
+      "holdout": 2
+    }
+  },
+  "files": [
+    {
+      "file": "clear_referral.jsonl",
+      "sha256": "69d0b909ab10c5dcb92ec1389ae0b2c4743b622fb19b7d32144634de29ca33cb",
+      "examples": 8
+    },
+    {
+      "file": "clinical_shorthand.jsonl",
+      "sha256": "b814cb2ed4744d677fa9cfc416ea235582c1b89d644e88bb20ba2110c7be71ae",
+      "examples": 8
+    },
+    {
+      "file": "missing_information.jsonl",
+      "sha256": "d2191760400386480c4039c067641778c8426ac4c85b45641f2143997d53bb7c",
+      "examples": 8
+    },
+    {
+      "file": "explicit_negative.jsonl",
+      "sha256": "b62b4b7e5c7d768c5777b963c008b9e8d36d013a72068c6c3f4de873bee940df",
+      "examples": 8
+    },
+    {
+      "file": "negated_statement.jsonl",
+      "sha256": "bb374f04726f9151663e3bf155ba850496cad63978fbc3449912dd1fc4acab97",
+      "examples": 8
+    },
+    {
+      "file": "ambiguous_mention.jsonl",
+      "sha256": "2d4d8c83b2f11a6be1704babd4586e373c66f8780585d93e36a23839cce933d6",
+      "examples": 8
+    },
+    {
+      "file": "contradictory_mentions.jsonl",
+      "sha256": "aca051e724a5ee13de252a2905e78b5223ee2ed1c5ddccb4f6f80f6d0b43a6a3",
+      "examples": 8
+    },
+    {
+      "file": "medication_allergy.jsonl",
+      "sha256": "d947bf9264a48b025076fdab89821ecbd0cf4f0d40c03cc8afd17ad8b1793b94",
+      "examples": 8
+    },
+    {
+      "file": "multiple_medications.jsonl",
+      "sha256": "8650f39c03d41c1b696069e0f74d5c31ae7378d59fa10de32b78a0862d02daaa",
+      "examples": 8
+    },
+    {
+      "file": "dosage_unit_variation.jsonl",
+      "sha256": "ba949fce551be3d39c34fffd810f931e0be714c2100ec67eaa11e8956300c816",
+      "examples": 8
+    },
+    {
+      "file": "demographic_inconsistency.jsonl",
+      "sha256": "5af00bb7cfc6b7e750fa782777484aa6ce8e207d3ce34b4e9cfb1a912d3b32a0",
+      "examples": 8
+    },
+    {
+      "file": "malformed_text.jsonl",
+      "sha256": "e62fac6ec606b059304ebb130cc79496648607bb957cf21f2ea88fcf13b72c22",
+      "examples": 8
+    },
+    {
+      "file": "unsupported_statements.jsonl",
+      "sha256": "b7702eb03da42f3558aecdaa09be75d670bd6b593b21e6a97b07ff4d577e3ba8",
+      "examples": 8
+    },
+    {
+      "file": "multi_section.jsonl",
+      "sha256": "7ccb559e5bd5e2fc2c039820bc238540fdbec576dcdbbaa815b125df494dd71a",
+      "examples": 8
+    }
+  ],
+  "dataset_sha256": "1cc41fd890144d6e2ac464ee8c2d2a8b94d73b8c247f1140717966959509b4fd",
+  "partition_rule": "holdout iff sha1(example_id)%4==0, with >=2 holdout guaranteed per category (lowest-hash development examples promoted)"
+}

@@ -11,13 +11,6 @@ file no longer widens it to "*". Set ALLOWED_ORIGINS in backend/.env to the
 actual preview/ingress origin(s) for non-local deployments.
 """
 
-from pathlib import Path
-from dotenv import load_dotenv
-
-# Load .env BEFORE importing app modules so extractor/auth pick up
-# OPENROUTER_API_KEY / CLINBRIDGE_SECRET_KEY / ALLOWED_ORIGINS.
-load_dotenv(Path(__file__).parent / ".env", override=True)
-
 from app.main import app  # noqa: E402
 
 

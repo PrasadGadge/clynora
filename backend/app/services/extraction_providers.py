@@ -7,30 +7,39 @@ text and sanitizer metadata must stay outside this module.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import os
 import time
+import uuid
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 
-from dotenv import load_dotenv
 from openai import OpenAI, OpenAIError
 from pydantic import ValidationError
 
-from app.schemas.referral import ExtractedReferral
+from app.config import Settings, load_settings
+from app.schemas.referral import ExtractedReferral, ExtractionTelemetry
 from app.services.privacy import sanitize_referral_text
-
-load_dotenv(override=True)
 
 logger = logging.getLogger("clinbridge.extractor")
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-MODEL = os.getenv("OPENROUTER_MODEL", "minimax/minimax-m3")
 PLACEHOLDER_KEYS = {"", "your_key_here"}
+
+# Version identifiers recorded on every extraction run so results can be
+# reproduced/investigated later. Bump PROMPT_VERSION when SYSTEM_PROMPT
+# changes semantics; prompt_sha256 always reflects the exact prompt text.
+EXTRACTION_VERSION = "extraction-v1"
+PARSER_VERSION = "schema-parser-v1"
+PROMPT_VERSION = "system-prompt-v1"
+PROVIDER_NAME = "openrouter"
+PROMPT_SHA256 = hashlib.sha256(b"").hexdigest()  # set after SYSTEM_PROMPT below
 
 MAX_RETRIES = 3
 INITIAL_BACKOFF = 0.8
 BACKOFF_FACTOR = 1.5
+MAX_RETRY_AFTER_SECONDS = 5.0
 REQUEST_TIMEOUT_SECONDS = 5.0
 
 SYSTEM_PROMPT = """You are a clinical referral extraction engine. You extract \
@@ -86,9 +95,17 @@ SCHEMA:
   }
 }"""
 
+PROMPT_SHA256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+
 
 class ClinicalExtractionProvider(ABC):
     """Minimal provider interface for sanitized clinical extraction."""
+
+    # Telemetry surface: providers may expose `name`, `model` and
+    # `last_run` (ExtractionTelemetry) for the most recent extract() call.
+    name: str | None = None
+    model: str | None = None
+    last_run: "ExtractionTelemetry | None" = None
 
     @abstractmethod
     def extract(self, sanitized_text: str) -> ExtractedReferral:
@@ -99,75 +116,296 @@ class PrivacyBoundaryError(ValueError):
     """Raised when sanitized provider input fails the outbound boundary guard."""
 
 
+class MalformedOutputError(ValueError):
+    """Provider returned content that is not parseable JSON."""
+
+
+class SchemaValidationError(ValueError):
+    """Provider JSON parsed but failed ExtractedReferral schema validation."""
+
+
+class ExtractionError(ValueError):
+    """
+    Privacy-safe extraction failure carrying a stable failure category and,
+    when available, the telemetry captured for the failed run. The message
+    never contains raw referral text or provider payloads.
+    """
+
+    def __init__(self, message: str, *, category: str, telemetry: "ExtractionTelemetry | None" = None):
+        super().__init__(message)
+        self.category = category
+        self.telemetry = telemetry
+
+
+# Stable failure categories recorded on ExtractionTelemetry.outcome.
+RETRYABLE_CATEGORIES = {"timeout", "provider_unavailable", "rate_limited", "provider_server_error"}
+ALL_CATEGORIES = RETRYABLE_CATEGORIES | {
+    "provider_auth_error", "provider_config_error", "provider_request_error",
+    "malformed_output", "schema_validation_failure", "privacy_boundary",
+    "unexpected_internal",
+}
+
+
+def _classify_provider_error(exc: BaseException) -> str:
+    """Map an OpenAI SDK exception to a stable, privacy-safe category."""
+    try:
+        from openai import (
+            APIConnectionError,
+            APIStatusError,
+            APITimeoutError,
+            AuthenticationError,
+            BadRequestError,
+            InternalServerError,
+            RateLimitError,
+        )
+    except Exception:  # pragma: no cover - openai is a hard dependency
+        return "unexpected_internal"
+
+    if isinstance(exc, APITimeoutError):
+        return "timeout"
+    if isinstance(exc, APIConnectionError):
+        return "provider_unavailable"
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    if isinstance(exc, AuthenticationError):
+        return "provider_auth_error"
+    if isinstance(exc, BadRequestError):
+        return "provider_request_error"
+    if isinstance(exc, InternalServerError):
+        return "provider_server_error"
+    if isinstance(exc, APIStatusError):
+        status = getattr(exc, "status_code", None)
+        if status == 429:
+            return "rate_limited"
+        if status in (401, 403):
+            return "provider_auth_error"
+        if isinstance(status, int) and 500 <= status < 600:
+            return "provider_server_error"
+        return "provider_request_error"
+    if isinstance(exc, OpenAIError):
+        return "provider_unavailable"
+    return "unexpected_internal"
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Bounded Retry-After hint from a rate-limit response, if present."""
+    try:
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            return None
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if raw is None:
+            return None
+        value = float(raw)
+        if value < 0:
+            return None
+        return min(value, MAX_RETRY_AFTER_SECONDS)
+    except Exception:
+        return None
+
+
+def _error_message_for(category: str, exc: BaseException | None) -> str:
+    """Privacy-safe human message; only whitelisted prefixes pass through."""
+    if isinstance(exc, ValueError):
+        message = str(exc)
+        safe_prefixes = (
+            "External AI extraction is disabled",
+            "OPENROUTER_API_KEY is not set",
+            "OpenRouter returned empty choices list",
+            "OpenRouter choice missing message attribute",
+            "Extraction model returned empty text content",
+            "Extraction model returned invalid structured JSON format.",
+            "Extracted data schema validation failed:",
+            "External extraction payload rejected by privacy boundary.",
+        )
+        if message.startswith(safe_prefixes):
+            return f"Extraction failed ({category}). Details: {message}"
+    return f"Extraction failed ({category}). Provider request failed with a privacy-safe error."
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def build_run_telemetry(
+    *,
+    run_id: str,
+    extraction_method: str,
+    provider: str | None,
+    model: str | None,
+    attempts: int,
+    duration_ms: float | None,
+    outcome: str,
+    error_category: str | None = None,
+    started_at: str | None = None,
+    completed_at: str | None = None,
+) -> ExtractionTelemetry:
+    """Single constructor for run telemetry — providers and the extractor
+    boundary share it so every run records identical version metadata."""
+    return ExtractionTelemetry(
+        run_id=run_id,
+        extraction_method=extraction_method,
+        provider=provider,
+        model=model,
+        prompt_version=PROMPT_VERSION if provider == PROVIDER_NAME else None,
+        prompt_sha256=PROMPT_SHA256 if provider == PROVIDER_NAME else None,
+        extraction_version=EXTRACTION_VERSION,
+        parser_version=PARSER_VERSION,
+        attempts=attempts,
+        duration_ms=round(duration_ms, 2) if duration_ms is not None else None,
+        outcome=outcome,
+        error_category=error_category,
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+
+
 class OpenRouterExtractionProvider(ClinicalExtractionProvider):
-    """OpenRouter-backed clinical extraction provider."""
+    """OpenRouter-backed clinical extraction provider.
+
+    Model identity is resolved from validated settings once per extract()
+    call — never from a module-level import-time binding — so a single run
+    always uses one consistent provider/model/prompt configuration.
+    """
+
+    name = PROVIDER_NAME
 
     def extract(self, sanitized_text: str) -> ExtractedReferral:
-        last_exception = None
+        settings = load_settings()
+        model = settings.openrouter_model
+        self.model = model
 
-        for attempt in range(1, MAX_RETRIES + 1):
-            start_time = time.time()
-            try:
+        run_id = uuid.uuid4().hex
+        started_at = _utcnow_iso()
+        monotonic_start = time.monotonic()
+        attempts = 0
+        last_category: str | None = None
+        last_exc: BaseException | None = None
+
+        def _telemetry(outcome: str, error_category: str | None = None) -> ExtractionTelemetry:
+            return build_run_telemetry(
+                run_id=run_id,
+                extraction_method="provider_llm",
+                provider=PROVIDER_NAME,
+                model=model,
+                attempts=attempts,
+                duration_ms=(time.monotonic() - monotonic_start) * 1000,
+                outcome=outcome,
+                error_category=error_category,
+                started_at=started_at,
+                completed_at=_utcnow_iso(),
+            )
+
+        try:
+            for attempt in range(1, MAX_RETRIES + 1):
+                attempts = attempt
+                attempt_start = time.monotonic()
                 logger.info(
                     "Extraction attempt %d/%d (model=%s, timeout=%.1fs)",
                     attempt,
                     MAX_RETRIES,
-                    MODEL,
+                    model,
                     REQUEST_TIMEOUT_SECONDS,
                     extra={"event": "provider_extraction_attempt"},
                 )
-                content = self._request_extraction(sanitized_text)
+                try:
+                    content = self._request_extraction(sanitized_text, settings=settings, model=model)
+                except PrivacyBoundaryError as e:
+                    raise ExtractionError(
+                        _error_message_for("privacy_boundary", e),
+                        category="privacy_boundary",
+                    ) from e
+                except OpenAIError as e:
+                    last_exc = e
+                    last_category = _classify_provider_error(e)
+                    logger.warning(
+                        "Extraction attempt %d/%d transport failure (%s)",
+                        attempt, MAX_RETRIES, last_category,
+                        extra={
+                            "event": "provider_extraction_attempt_failed",
+                            "error_type": type(e).__name__,
+                            "error_category": last_category,
+                            "duration_ms": round((time.monotonic() - attempt_start) * 1000, 2),
+                        },
+                    )
+                    if last_category in RETRYABLE_CATEGORIES and attempt < MAX_RETRIES:
+                        backoff = INITIAL_BACKOFF * (BACKOFF_FACTOR ** (attempt - 1))
+                        retry_after = _retry_after_seconds(e)
+                        if retry_after is not None:
+                            backoff = max(backoff, retry_after)
+                        time.sleep(backoff)
+                        continue
+                    raise ExtractionError(
+                        _error_message_for(last_category, e),
+                        category=last_category,
+                    ) from e
+                except ValueError as e:
+                    # Configuration/request-construction errors raised inside
+                    # _request_extraction (missing key, empty provider
+                    # response) are permanent — never retried.
+                    last_exc = e
+                    last_category = "provider_config_error"
+                    raise ExtractionError(
+                        _error_message_for(last_category, e),
+                        category=last_category,
+                    ) from e
 
-                elapsed = time.time() - start_time
+                # Parse phase: malformed output and schema failures are
+                # permanent — retrying cannot fix a bad payload.
+                try:
+                    result = self._parse_extraction(content)
+                except MalformedOutputError as e:
+                    raise ExtractionError(str(e), category="malformed_output") from e
+                except SchemaValidationError as e:
+                    raise ExtractionError(str(e), category="schema_validation_failure") from e
+
+                elapsed = time.monotonic() - monotonic_start
                 logger.info(
-                    "Attempt %d succeeded in %.2fs",
-                    attempt,
-                    elapsed,
-                    extra={"event": "provider_extraction_succeeded", "duration_ms": round(elapsed * 1000, 2)},
+                    "Extraction succeeded on attempt %d in %.2fs",
+                    attempt, elapsed,
+                    extra={"event": "provider_extraction_succeeded",
+                           "duration_ms": round(elapsed * 1000, 2), "attempts": attempt},
                 )
+                self.last_run = _telemetry("success")
+                return result
 
-                return self._parse_extraction(content)
+            # Unreachable: the loop always returns or raises.
+            raise ExtractionError(
+                _error_message_for(last_category or "unexpected_internal", last_exc),
+                category=last_category or "unexpected_internal",
+            )
+        except ExtractionError as e:
+            telemetry = _telemetry(e.category, error_category=e.category)
+            e.telemetry = telemetry
+            self.last_run = telemetry
+            logger.error(
+                "Provider extraction failed",
+                extra={
+                    "event": "provider_extraction_failed",
+                    "error_category": e.category,
+                    "attempts": attempts,
+                },
+            )
+            raise
+        except Exception as e:  # unexpected internal failure — permanent
+            telemetry = _telemetry("unexpected_internal", error_category="unexpected_internal")
+            self.last_run = telemetry
+            logger.error(
+                "Provider extraction failed unexpectedly",
+                extra={"event": "provider_extraction_failed",
+                       "error_type": type(e).__name__},
+            )
+            raise ExtractionError(
+                _error_message_for("unexpected_internal", e),
+                category="unexpected_internal",
+                telemetry=telemetry,
+            ) from e
 
-            except PrivacyBoundaryError as e:
-                logger.warning(
-                    "Extraction payload rejected by privacy boundary",
-                    extra={"event": "provider_extraction_failed", "error_type": "PrivacyBoundaryError"},
-                )
-                raise ValueError(str(e)) from e
-
-            except (OpenAIError, ValueError, Exception) as e:
-                elapsed = time.time() - start_time
-                last_exception = e
-                logger.warning(
-                    "Extraction attempt %d/%d failed after %.2fs (%s)",
-                    attempt,
-                    MAX_RETRIES,
-                    elapsed,
-                    type(e).__name__,
-                    extra={
-                        "event": "provider_extraction_attempt_failed",
-                        "error_type": type(e).__name__,
-                        "duration_ms": round(elapsed * 1000, 2),
-                    },
-                )
-                if attempt < MAX_RETRIES:
-                    sleep_time = INITIAL_BACKOFF * (BACKOFF_FACTOR ** (attempt - 1))
-                    time.sleep(sleep_time)
-
-        detail = _safe_extraction_error_detail(last_exception)
-        logger.error(
-            "Provider extraction failed after max retries",
-            extra={
-                "event": "provider_extraction_failed",
-                "error_type": type(last_exception).__name__ if last_exception else "UnknownError",
-            },
-        )
-        raise ValueError(f"Extraction failed after {MAX_RETRIES} attempts. {detail}") from last_exception
-
-    def _request_extraction(self, sanitized_text: str) -> str:
+    def _request_extraction(self, sanitized_text: str, *, settings: Settings, model: str) -> str:
         _assert_safe_for_external_llm(sanitized_text)
 
-        api_key = os.getenv("OPENROUTER_API_KEY")
+        api_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else None
         if not api_key or api_key.strip() in PLACEHOLDER_KEYS:
             raise ValueError("OPENROUTER_API_KEY is not set")
 
@@ -176,13 +414,13 @@ class OpenRouterExtractionProvider(ClinicalExtractionProvider):
             api_key=api_key,
             timeout=REQUEST_TIMEOUT_SECONDS,
             default_headers={
-                "HTTP-Referer": os.getenv("OPENROUTER_HTTP_REFERER", "http://localhost:8000"),
-                "X-Title": os.getenv("OPENROUTER_APP_TITLE", "ClinBridge"),
+            "HTTP-Referer": settings.openrouter_http_referer,
+            "X-Title": settings.openrouter_app_title,
             },
         )
 
         response = client.chat.completions.create(
-            model=MODEL,
+            model=model,
             max_tokens=4000,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -191,11 +429,11 @@ class OpenRouterExtractionProvider(ClinicalExtractionProvider):
         )
 
         if not response.choices:
-            raise ValueError(f"OpenRouter returned empty choices list (model='{MODEL}')")
+            raise ValueError(f"OpenRouter returned empty choices list (model='{model}')")
 
         choice = response.choices[0]
         if not getattr(choice, "message", None):
-            raise ValueError(f"OpenRouter choice missing message attribute (model='{MODEL}')")
+            raise ValueError(f"OpenRouter choice missing message attribute (model='{model}')")
 
         content = choice.message.content
         finish_reason = getattr(choice, "finish_reason", "unknown")
@@ -203,7 +441,7 @@ class OpenRouterExtractionProvider(ClinicalExtractionProvider):
         if not content:
             raise ValueError(
                 f"Extraction model returned empty text content "
-                f"(finish_reason='{finish_reason}', model='{MODEL}')."
+                f"(finish_reason='{finish_reason}', model='{model}')."
             )
 
         return content
@@ -219,12 +457,12 @@ class OpenRouterExtractionProvider(ClinicalExtractionProvider):
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError as e:
-            raise ValueError("Extraction model returned invalid structured JSON format.") from e
+            raise MalformedOutputError("Extraction model returned invalid structured JSON format.") from e
 
         try:
             return ExtractedReferral.model_validate(parsed)
         except ValidationError as e:
-            raise ValueError(f"Extracted data schema validation failed: {e.error_count()} validation error(s).") from e
+            raise SchemaValidationError(f"Extracted data schema validation failed: {e.error_count()} validation error(s).") from e
 
 
 def get_extraction_provider() -> ClinicalExtractionProvider:
@@ -240,22 +478,3 @@ def _assert_safe_for_external_llm(sanitized_text: str) -> None:
     boundary_check = sanitize_referral_text(sanitized_text)
     if boundary_check.sanitized_text != sanitized_text or boundary_check.detected_identifiers:
         raise PrivacyBoundaryError("External extraction payload rejected by privacy boundary.")
-
-
-def _safe_extraction_error_detail(exc: Exception | None) -> str:
-    """Return only pre-approved, non-payload-bearing error details."""
-    if isinstance(exc, ValueError):
-        message = str(exc)
-        safe_prefixes = (
-            "External AI extraction is disabled",
-            "OPENROUTER_API_KEY is not set",
-            "OpenRouter returned empty choices list",
-            "OpenRouter choice missing message attribute",
-            "Extraction model returned empty text content",
-            "Extraction model returned invalid structured JSON format.",
-            "Extracted data schema validation failed:",
-            "External extraction payload rejected by privacy boundary.",
-        )
-        if message.startswith(safe_prefixes):
-            return f"Details: {message}"
-    return "Provider request failed with a privacy-safe error."
