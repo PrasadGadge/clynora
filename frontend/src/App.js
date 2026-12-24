@@ -1,60 +1,114 @@
+import { useEffect } from "react";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { LoaderCircle, ShieldAlert } from "lucide-react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import AppLayout from "@/layout/AppLayout";
-import LandingPage from "@/pages/LandingPage";
 import LoginPage from "@/pages/LoginPage";
-import PricingPage from "@/pages/PricingPage";
 import DashboardPage from "@/pages/DashboardPage";
 import NewReferralPage from "@/pages/NewReferralPage";
 import ReferralsListPage from "@/pages/ReferralsListPage";
 import ReferralWorkspacePage from "@/pages/ReferralWorkspacePage";
+import WorkQueuePage from "@/pages/WorkQueuePage";
 import TrackingPage from "@/pages/TrackingPage";
 import DirectoryPage from "@/pages/DirectoryPage";
 import AboutPage from "@/pages/AboutPage";
+import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { isValidRole } from "@/constants/roles";
 
-function RequireRole({ children }) {
-  const role = localStorage.getItem("clinbridge_role");
-  const token = localStorage.getItem("clinbridge_token");
-  if (!isValidRole(role) || !token) {
-    // Clears any stale/invalid session so a fresh login starts clean.
-    if (role) localStorage.removeItem("clinbridge_role");
-    if (token) localStorage.removeItem("clinbridge_token");
-    return <Navigate to="/login" replace />;
+function SessionLoading() {
+  return (
+    <main className="session-state" role="status" aria-live="polite">
+      <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" />
+      <span>Verifying your ClinBridge session…</span>
+    </main>
+  );
+}
+
+function SessionError({ onRetry, onSignOut, message }) {
+  return (
+    <main className="session-state session-state--error" role="alert">
+      <ShieldAlert className="h-6 w-6" aria-hidden="true" />
+      <h1>We couldn’t verify your session</h1>
+      <p>{message}</p>
+      <button className="cb-button cb-button--primary" onClick={onRetry} type="button">
+        Try again
+      </button>
+      {onSignOut && <button className="cb-button cb-button--secondary" onClick={onSignOut} type="button">Return to sign in</button>}
+    </main>
+  );
+}
+
+function PublicEntry() {
+  const { status, sessionError, retrySession, signOut } = useAuth();
+  if (status === "loading") return <SessionLoading />;
+  if (status === "authenticated") return <Navigate to="/app" replace />;
+  if (status === "error") return <SessionError onRetry={retrySession} onSignOut={signOut} message={sessionError} />;
+  return <LoginPage />;
+}
+
+function RequireRole({ children, allowedRoles }) {
+  const { status, user, sessionError, retrySession, signOut } = useAuth();
+  const location = useLocation();
+
+  if (status === "loading") return <SessionLoading />;
+  if (status === "error") return <SessionError onRetry={retrySession} onSignOut={signOut} message={sessionError} />;
+  if (status !== "authenticated" || !user || !isValidRole(user.role)) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
+    return <Navigate to="/app" replace />;
   }
   return children;
 }
 
-function App() {
-  return (
-    <BrowserRouter>
-      <Routes>
-        {/* Public */}
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/pricing" element={<PricingPage />} />
+function AppRoutes() {
+  const { status, user } = useAuth();
+  useEffect(() => {
+    document.documentElement.dataset.authenticated = status === "authenticated" ? "true" : "false";
+    return () => { delete document.documentElement.dataset.authenticated; };
+  }, [status]);
 
-        {/* App (role-gated) */}
+  return (
+    <Routes>
+      <Route path="/" element={<PublicEntry />} />
+      <Route path="/login" element={<PublicEntry />} />
+      <Route path="/pricing" element={<Navigate to="/" replace />} />
+      <Route
+        path="/app"
+        element={
+          <RequireRole>
+            <AppLayout />
+          </RequireRole>
+        }
+      >
+        <Route index element={<DashboardPage />} />
         <Route
-          path="/app"
+          path="new"
           element={
-            <RequireRole>
-              <AppLayout />
+            <RequireRole allowedRoles={["admin", "referring_clinician"]}>
+              <NewReferralPage />
             </RequireRole>
           }
-        >
-          <Route index element={<DashboardPage />} />
-          <Route path="new" element={<NewReferralPage />} />
-          <Route path="referrals" element={<ReferralsListPage />} />
-          <Route path="referrals/:id" element={<ReferralWorkspacePage />} />
-          <Route path="tracking" element={<TrackingPage />} />
-          <Route path="directory" element={<DirectoryPage />} />
-          <Route path="about" element={<AboutPage />} />
-        </Route>
+        />
+        <Route path="referrals" element={<ReferralsListPage />} />
+        <Route path="referrals/:id" element={<ReferralWorkspacePage />} />
+        <Route path="work-queue" element={<WorkQueuePage />} />
+        <Route path="tracking" element={<TrackingPage />} />
+        <Route path="directory" element={<DirectoryPage />} />
+        <Route path="about" element={<AboutPage />} />
+      </Route>
+      <Route path="*" element={<Navigate to={status === "authenticated" && user ? "/app" : "/"} replace />} />
+    </Routes>
+  );
+}
 
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
+function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AuthProvider>
   );
 }
 

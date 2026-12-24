@@ -4,6 +4,7 @@
  * All calls go through REACT_APP_BACKEND_URL and are prefixed with /api.
  */
 import axios from "axios";
+import { SESSION_EXPIRED_KEY } from "../auth/sessionStorageKeys";
 
 const BASE = process.env.REACT_APP_BACKEND_URL;
 const API = `${BASE}/api`;
@@ -22,10 +23,8 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
-// A rejected/expired session clears local state AND forces a return to
-// login (a cleared token alone doesn't help if the user never navigates
-// again -- RequireRole in App.js would only catch it on the next route
-// change). Guarded against redirect loops if already on /login.
+// A rejected session clears local state and returns protected routes to sign-in.
+// Invalid login credentials stay on the form so the user can see the error.
 http.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -33,7 +32,9 @@ http.interceptors.response.use(
       localStorage.removeItem("clinbridge_token");
       localStorage.removeItem("clinbridge_role");
       localStorage.removeItem("clinbridge_username");
-      if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+      const isLoginRequest = /\/auth\/login(?:[?#]|$)/.test(error?.config?.url || "");
+      if (typeof window !== "undefined" && window.location.pathname !== "/login" && !isLoginRequest) {
+        sessionStorage.setItem(SESSION_EXPIRED_KEY, "true");
         window.location.href = "/login";
       }
     }
@@ -83,6 +84,11 @@ export async function login(username, password) {
   return data;
 }
 
+export async function getCurrentUser() {
+  const { data } = await http.get("/auth/me");
+  return data;
+}
+
 // ===== Types (mirror backend Pydantic models) =====
 
 export const STATUS_VALUES = ["created", "reviewed", "approved", "sent", "acknowledged", "closed", "rejected"];
@@ -106,8 +112,31 @@ export const STATUS_LABEL = {
 
 // ===== API calls =====
 
-export async function createReferral(rawText) {
-  const { data } = await http.post("/referrals", { raw_text: rawText });
+export async function createReferral(rawText, analysisToken = null) {
+  const { data } = await http.post("/referrals", {
+    raw_text: rawText,
+    ...(analysisToken ? { analysis_token: analysisToken } : {}),
+  });
+  return data;
+}
+
+export async function previewReferral(rawText) {
+  const { data } = await http.post("/referrals/preview", { raw_text: rawText });
+  return data;
+}
+
+export async function runDemoScenario(scenarioId) {
+  const { data } = await http.post(`/demo/scenarios/${encodeURIComponent(scenarioId)}/run`);
+  return data;
+}
+
+export async function previewDemoScenario(scenarioId) {
+  const { data } = await http.get(`/demo/scenarios/${encodeURIComponent(scenarioId)}/preview`);
+  return data;
+}
+
+export async function resetDemoState() {
+  const { data } = await http.post("/demo/reset");
   return data;
 }
 
@@ -135,6 +164,11 @@ export async function approveReferral(id, editedSbar) {
   return data;
 }
 
+export async function rejectReferral(id, reason) {
+  const { data } = await http.post(`/referrals/${id}/reject`, { reason });
+  return data;
+}
+
 export async function updateReferralStatus(id, status) {
   const { data } = await http.patch(`/referrals/${id}/status`, null, {
     params: { status },
@@ -149,6 +183,11 @@ export async function getReferralHistory(id) {
 
 export async function getReferralVersions(id) {
   const { data } = await http.get(`/referrals/${id}/versions`);
+  return data;
+}
+
+export async function getReferralVersion(id, versionNumber) {
+  const { data } = await http.get(`/referrals/${id}/versions/${versionNumber}`);
   return data;
 }
 
@@ -185,6 +224,11 @@ export async function listPatients() {
   return data;
 }
 
+export async function getPatient(id) {
+  const { data } = await http.get(`/patients/${id}`);
+  return data;
+}
+
 export async function createPatient(patientData) {
   const { data } = await http.post("/patients", patientData);
   return data;
@@ -217,6 +261,16 @@ export async function createManualReferral(payload) {
   return data;
 }
 
+export async function previewManualReferral(payload) {
+  const { data } = await http.post("/referrals/manual/preview", payload);
+  return data;
+}
+
+export async function listDemoScenarios() {
+  const { data } = await http.get("/demo/scenarios");
+  return data;
+}
+
 export async function linkPatient(referralId, patientId) {
   const { data } = await http.post(`/referrals/${referralId}/link-patient`, { patient_id: patientId });
   return data;
@@ -229,6 +283,11 @@ export async function unlinkPatient(referralId) {
 
 export async function assignReferral(referralId, assignmentData) {
   const { data } = await http.post(`/referrals/${referralId}/assign`, assignmentData);
+  return data;
+}
+
+export async function getReferralAssignments(referralId) {
+  const { data } = await http.get(`/referrals/${referralId}/assignments`);
   return data;
 }
 

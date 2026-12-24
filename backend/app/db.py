@@ -21,9 +21,10 @@ CANONICAL SOURCE OF TRUTH RULE (Phase B.2):
 
 import json
 import sqlite3
-import os
 import time
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
 from app.schemas.referral import (
     ReferralRecord,
@@ -36,9 +37,12 @@ from app.schemas.referral import (
     Recommendation,
     PatientDemographics,
     REQUIRED_FIELDS,
+    ExtractionTelemetry,
+    SbarEvidenceSet,
 )
 from app.schemas.entities import Clinic, Doctor, Patient, Appointment, Department, ReferralAssignment
 from app.auth import hash_password, ROLES
+from app.config import load_settings
 
 
 def _db_path() -> str:
@@ -49,11 +53,15 @@ def _db_path() -> str:
     process, so a later test setting `os.environ["DATABASE_URL"]` to its
     own isolated temp file would silently have no effect.
     """
-    return os.getenv("DATABASE_URL", "sqlite:///./clinbridge.db").replace("sqlite:///", "")
+    return load_settings().database_url.replace("sqlite:///", "")
 
 
 @contextmanager
-def get_connection():
+def get_connection(connection: sqlite3.Connection | None = None):
+    """Use an existing transaction connection or own a short transaction."""
+    if connection is not None:
+        yield connection
+        return
     conn = sqlite3.connect(_db_path())
     conn.row_factory = sqlite3.Row
     # Enable foreign keys for SQLite connection
@@ -280,6 +288,48 @@ def init_db():
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_referral_versions_referral_id ON referral_versions(referral_id)")
 
+        # Extraction attempt telemetry (Phase 2D) — metadata ONLY for
+        # extraction runs that fail before a referral can be persisted.
+        # Never stores raw referral text or provider payloads.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS extraction_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                actor_username TEXT,
+                extraction_method TEXT,
+                provider TEXT,
+                model TEXT,
+                prompt_version TEXT,
+                prompt_sha256 TEXT,
+                extraction_version TEXT,
+                parser_version TEXT,
+                attempts INTEGER DEFAULT 0,
+                duration_ms REAL,
+                outcome TEXT,
+                error_category TEXT,
+                correlation_id TEXT
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_extraction_attempts_created ON extraction_attempts(created_at)")
+
+        # Short-lived server-held analysis tokens (Phase 2D preview→create
+        # consistency). Stores the full analysis payload server-side; the
+        # client receives only the opaque token. One-time consumption,
+        # owner-bound, expiring — content never enters browser storage.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS analysis_tokens (
+                token_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                owner_username TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                expires_at TEXT NOT NULL,
+                consumed_at TEXT,
+                referral_id TEXT
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_tokens_owner ON analysis_tokens(owner_username)")
+
         # Additional query performance indexes for normalized schema
         conn.execute("CREATE INDEX IF NOT EXISTS idx_referrals_status ON referrals(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_referrals_created_at ON referrals(created_at)")
@@ -296,7 +346,7 @@ def init_db():
 
         # Seed demo accounts (one per role) if the users table is empty.
         user_count = conn.execute("SELECT COUNT(*) as count FROM users").fetchone()["count"]
-        if user_count == 0:
+        if user_count == 0 and load_settings().environment in {"development", "test"}:
             seed_demo_users(conn)
         else:
             _link_demo_user_relationships(conn)
@@ -515,7 +565,7 @@ def seed_demo_users(conn: sqlite3.Connection):
     Seeds one demo account per role for the SIH demo/local dev. These are
     NOT production credentials — DEMO_PASSWORD is read from the environment.
     """
-    demo_password = os.getenv("CLINBRIDGE_DEMO_PASSWORD", "ClinBridgeDemo#2026")
+    demo_password = load_settings().demo_password.get_secret_value()
     demo_accounts = [
         ("admin", "admin", "Admin User", 1, None, None),
         ("dr.deshmukh", "referring_clinician", "Dr. Aarti Deshmukh", 1, "DOC-PUN-01", "CLN-PUN-01"),
@@ -589,8 +639,9 @@ def record_referral_event(
     new_status: Optional[str] = None,
     change_summary: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    connection: sqlite3.Connection | None = None,
 ) -> None:
-    with get_connection() as conn:
+    with get_connection(connection) as conn:
         conn.execute(
             """
             INSERT INTO referral_events
@@ -630,6 +681,141 @@ def list_referral_events(referral_id: str) -> List[Dict[str, Any]]:
         return events
 
 
+# ===== Extraction Telemetry & Analysis Tokens (Phase 2D) =====
+
+def record_extraction_attempt(
+    telemetry: "ExtractionTelemetry",
+    actor_username: Optional[str] = None,
+    correlation_id: Optional[str] = None,
+    connection: sqlite3.Connection | None = None,
+) -> None:
+    """
+    Persists metadata-only telemetry for an extraction attempt that failed
+    before a referral could be created. Stores NO raw referral text and NO
+    provider payloads — only provider/model/version/latency/outcome fields.
+    """
+    with get_connection(connection) as conn:
+        conn.execute(
+            """
+            INSERT INTO extraction_attempts
+                (attempt_id, actor_username, extraction_method, provider, model,
+                 prompt_version, prompt_sha256, extraction_version, parser_version,
+                 attempts, duration_ms, outcome, error_category, correlation_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                telemetry.run_id,
+                actor_username,
+                telemetry.extraction_method,
+                telemetry.provider,
+                telemetry.model,
+                telemetry.prompt_version,
+                telemetry.prompt_sha256,
+                telemetry.extraction_version,
+                telemetry.parser_version,
+                telemetry.attempts,
+                telemetry.duration_ms,
+                telemetry.outcome,
+                telemetry.error_category,
+                correlation_id,
+            ),
+        )
+
+
+def list_extraction_attempts(limit: int = 100) -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM extraction_attempts ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+ANALYSIS_TOKEN_TTL_SECONDS = 900  # 15 minutes
+
+
+def create_analysis_token(
+    owner_username: str,
+    payload: Dict[str, Any],
+    connection: sqlite3.Connection | None = None,
+) -> str:
+    """
+    Stores a preview analysis server-side and returns the opaque token.
+    Only the SHA-256 of the token is persisted; the raw token is returned
+    once to the caller. Expired tokens are opportunistically purged.
+    """
+    import hashlib
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    token_id = uuid.uuid4().hex
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=ANALYSIS_TOKEN_TTL_SECONDS)
+
+    with get_connection(connection) as conn:
+        conn.execute(
+            "DELETE FROM analysis_tokens WHERE expires_at < ?",
+            (now.isoformat(),),
+        )
+        conn.execute(
+            """
+            INSERT INTO analysis_tokens
+                (token_id, token_hash, owner_username, payload_json, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (token_id, token_hash, owner_username, json.dumps(payload), expires.isoformat()),
+        )
+    return token
+
+
+def consume_analysis_token(
+    token: str,
+    owner_username: str,
+    referral_id: str,
+    connection: sqlite3.Connection | None = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Atomically consumes a token for its owner: verifies hash, ownership,
+    expiry and single-use, then marks it consumed in the SAME transaction
+    as the caller's referral write. Returns the stored payload dict, or
+    None when the token is unknown/expired/consumed/foreign.
+    """
+    import hashlib
+
+    if not token:
+        return None
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc).isoformat()
+
+    with get_connection(connection) as conn:
+        row = conn.execute(
+            """
+            SELECT token_id, payload_json FROM analysis_tokens
+            WHERE token_hash = ? AND owner_username = ? AND consumed_at IS NULL
+              AND expires_at > ?
+            """,
+            (token_hash, owner_username, now),
+        ).fetchone()
+        if row is None:
+            return None
+        # Atomic single-consume: only one concurrent request can win.
+        cur = conn.execute(
+            """
+            UPDATE analysis_tokens
+            SET consumed_at = ?, referral_id = ?
+            WHERE token_id = ? AND consumed_at IS NULL
+            """,
+            (now, referral_id, row["token_id"]),
+        )
+        if cur.rowcount != 1:
+            return None
+        try:
+            return json.loads(row["payload_json"])
+        except Exception:
+            return None
+
+
 # ===== Referral Version History =====
 
 def save_referral_version(
@@ -637,9 +823,10 @@ def save_referral_version(
     record: ReferralRecord,
     actor_username: Optional[str] = None,
     change_summary: Optional[str] = None,
+    connection: sqlite3.Connection | None = None,
 ) -> int:
     """Snapshots the current record as a new immutable version. Returns the version number."""
-    with get_connection() as conn:
+    with get_connection(connection) as conn:
         last = conn.execute(
             "SELECT MAX(version_number) as v FROM referral_versions WHERE referral_id = ?",
             (referral_id,),
@@ -771,6 +958,9 @@ def _row_to_referral_record(row: sqlite3.Row) -> ReferralRecord:
     intake_source = "manual"
     ai_extraction_status = None
     source_evidence = {}
+    evidence_source_text = None
+    extraction_telemetry = None
+    sbar_evidence = None
     is_demo_flag = bool(row["is_demo"]) if "is_demo" in row.keys() and row["is_demo"] is not None else False
     if "data" in row.keys() and row["data"]:
         try:
@@ -778,6 +968,19 @@ def _row_to_referral_record(row: sqlite3.Row) -> ReferralRecord:
             intake_source = legacy_d.get("intake_source") or intake_source
             ai_extraction_status = legacy_d.get("ai_extraction_status")
             source_evidence = legacy_d.get("source_evidence") or {}
+            evidence_source_text = legacy_d.get("evidence_source_text")
+            telemetry_raw = legacy_d.get("extraction_telemetry")
+            if isinstance(telemetry_raw, dict):
+                try:
+                    extraction_telemetry = ExtractionTelemetry.model_validate(telemetry_raw)
+                except Exception:
+                    extraction_telemetry = None  # invalid telemetry never breaks referral reads
+            sbar_evidence_raw = legacy_d.get("sbar_evidence")
+            if isinstance(sbar_evidence_raw, dict):
+                try:
+                    sbar_evidence = SbarEvidenceSet.model_validate(sbar_evidence_raw)
+                except Exception:
+                    sbar_evidence = None  # invalid anchors never break referral reads
             if legacy_d.get("is_demo") is True:
                 is_demo_flag = True
         except Exception:
@@ -789,6 +992,7 @@ def _row_to_referral_record(row: sqlite3.Row) -> ReferralRecord:
         extracted=extracted,
         validation=validation,
         source_evidence=source_evidence if isinstance(source_evidence, dict) else {},
+        evidence_source_text=evidence_source_text,
         sbar=row["structured_sbar"],
         status=row["status"] or "created",
         created_at=row["created_at"],
@@ -804,13 +1008,19 @@ def _row_to_referral_record(row: sqlite3.Row) -> ReferralRecord:
         patient_id=row["patient_id"] if "patient_id" in row.keys() else None,
         intake_source=intake_source if intake_source in ("manual", "ai", "ai_fallback", "demo") else "manual",
         ai_extraction_status=ai_extraction_status,
+        extraction_telemetry=extraction_telemetry,
+        sbar_evidence=sbar_evidence,
         is_demo=is_demo_flag,
     )
 
 
 # ===== Referral Operations =====
 
-def save_referral(record: ReferralRecord) -> None:
+def save_referral(
+    record: ReferralRecord,
+    connection: sqlite3.Connection | None = None,
+    sync_initial_assignment: bool = True,
+) -> None:
     """
     Saves referral to canonical normalized columns and synchronizes compatibility
     JSON to 'data' column (dual-write). Also synchronizes referral_assignments.
@@ -828,7 +1038,7 @@ def save_referral(record: ReferralRecord) -> None:
 
     is_demo_val = 1 if getattr(record, "is_demo", False) or (record.referral_id or "").startswith("DEMO") else 0
 
-    with get_connection() as conn:
+    with get_connection(connection) as conn:
         existing = conn.execute(
             "SELECT patient_id FROM referrals WHERE referral_id = ?",
             (record.referral_id,),
@@ -927,7 +1137,7 @@ def save_referral(record: ReferralRecord) -> None:
         ))
 
         # Initial assignment only — never overwrite assignment history in place.
-        if record.assigned_to:
+        if sync_initial_assignment and record.assigned_to:
             existing_assign = conn.execute(
                 "SELECT id FROM referral_assignments WHERE referral_id = ?",
                 (record.referral_id,)
@@ -939,9 +1149,9 @@ def save_referral(record: ReferralRecord) -> None:
                 )
 
 
-def get_referral(referral_id: str) -> ReferralRecord | None:
+def get_referral(referral_id: str, connection: sqlite3.Connection | None = None) -> ReferralRecord | None:
     """Retrieves referral from canonical normalized columns (with fallback to JSON)."""
-    with get_connection() as conn:
+    with get_connection(connection) as conn:
         row = conn.execute(
             """
             SELECT r.*, a.assigned_clinician_id as assigned_to
@@ -978,6 +1188,22 @@ def list_all_referrals() -> list[ReferralRecord]:
             """
         ).fetchall()
         return [_row_to_referral_record(row) for row in rows]
+
+
+def reset_demo_referrals(created_by: str) -> int:
+    """Delete only demo referrals owned by one demo account and their history."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT referral_id FROM referrals WHERE is_demo = 1 AND referring_user_id = ?",
+            (created_by,),
+        ).fetchall()
+        referral_ids = [row["referral_id"] for row in rows]
+        for referral_id in referral_ids:
+            conn.execute("DELETE FROM referral_events WHERE referral_id = ?", (referral_id,))
+            conn.execute("DELETE FROM referral_versions WHERE referral_id = ?", (referral_id,))
+            conn.execute("DELETE FROM referral_assignments WHERE referral_id = ?", (referral_id,))
+            conn.execute("DELETE FROM referrals WHERE referral_id = ? AND is_demo = 1", (referral_id,))
+        return len(referral_ids)
 
 
 # ===== Clinic Operations =====
@@ -1093,9 +1319,10 @@ def insert_referral_assignment(
     assigned_by_user_id: Optional[str] = None,
     notes: Optional[str] = None,
     assignment_status: str = "assigned",
+    connection: sqlite3.Connection | None = None,
 ) -> Dict[str, Any]:
     """Appends a new assignment row after superseding any active row (history-preserving)."""
-    with get_connection() as conn:
+    with get_connection(connection) as conn:
         conn.execute(
             """
             UPDATE referral_assignments

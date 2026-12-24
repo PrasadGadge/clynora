@@ -41,6 +41,8 @@ ALLOWED_LOG_FIELDS = frozenset({
     "status_code",
     "duration_ms",
     "error_type",
+    "error_category",
+    "attempts",
 })
 
 CLINBRIDGE_LOGGER_NAME = "clinbridge"
@@ -135,6 +137,15 @@ class StructuredJsonFormatter(logging.Formatter):
         if error_type is not None and isinstance(error_type, str):
             # Only record the exception class name, never the message
             entry["error_type"] = error_type.split(".")[-1]
+
+        # Phase 2D: stable extraction failure category (enum-like token only)
+        error_category = getattr(record, "error_category", None)
+        if isinstance(error_category, str) and _SAFE_EVENT_NAME_REGEX.match(error_category):
+            entry["error_category"] = error_category
+
+        attempts = getattr(record, "attempts", None)
+        if isinstance(attempts, int) and not isinstance(attempts, bool) and 0 <= attempts <= 100:
+            entry["attempts"] = attempts
 
         return json.dumps(entry)
 

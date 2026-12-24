@@ -1,106 +1,190 @@
-import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Heart, Loader2 } from "lucide-react";
-import { login, getErrorMessage } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { ArrowRight, ClipboardList, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Workflow } from "lucide-react";
+import { getErrorMessage } from "../lib/api";
 import { LOGIN } from "../constants/testIds/auth";
+import { useAuth } from "../auth/AuthContext";
+import { classifySignInFailure, consumeSessionExpiredNotice } from "../auth/welcomeState";
+import BrandMark from "../components/BrandMark";
+import ActionButton from "../components/ui/ActionButton";
 
-/**
- * Real authentication against the ClinBridge backend (POST /api/auth/login).
- * Demo accounts (see backend/.env.example and README "Demo accounts"):
- *   admin / dr.deshmukh / dr.rao / coordinator1 — all share the demo
- *   password documented in README, configurable via CLINBRIDGE_DEMO_PASSWORD.
- */
+const WORKFLOW_STEPS = [
+  { label: "Referral intake", detail: "Capture source information", icon: ClipboardList },
+  { label: "Structured information", detail: "Organize documented fields", icon: FileCheck2 },
+  { label: "Clinician review", detail: "Verify and approve", icon: ShieldCheck },
+  { label: "Handover coordination", detail: "Track acknowledgement", icon: Workflow },
+];
+
+function WorkflowPreview() {
+  return (
+    <section className="welcome-workflow" aria-labelledby="workflow-heading">
+      <div className="welcome-workflow__heading">
+        <span className="welcome-workflow__eyebrow" id="workflow-heading">One continuous handover workflow</span>
+        <span className="welcome-workflow__tag">AI assistance is optional</span>
+      </div>
+      <div className="welcome-workflow__steps">
+        {WORKFLOW_STEPS.map((step, index) => (
+          <div className={`welcome-workflow__step${index === 2 ? " welcome-workflow__step--review" : ""}`} key={step.label}>
+            <span className="welcome-workflow__step-index">0{index + 1}</span>
+            <span className="welcome-workflow__step-icon"><step.icon aria-hidden="true" /></span>
+            <span className="welcome-workflow__step-copy"><strong>{step.label}</strong><small>{step.detail}</small></span>
+            {index < WORKFLOW_STEPS.length - 1 && <span className="welcome-workflow__connector" aria-hidden="true" />}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { signIn } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState("");
+  const usernameRef = useRef(null);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  useEffect(() => {
+    setSessionNotice(consumeSessionExpiredNotice());
+  }, []);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
     setError("");
     if (!username.trim() || !password) {
-      setError("Enter a username and password.");
+      setError("Enter your username and password to continue.");
       return;
     }
     setLoading(true);
     try {
-      const data = await login(username.trim(), password);
-      localStorage.setItem("clinbridge_token", data.token);
-      localStorage.setItem("clinbridge_role", data.role);
-      localStorage.setItem("clinbridge_username", data.username);
-      navigate("/app");
+      await signIn(username.trim(), password);
+      const destination = location.state?.from?.pathname || "/app";
+      navigate(destination.startsWith("/app") ? destination : "/app", { replace: true });
     } catch (err) {
-      setError(getErrorMessage(err, "Login failed. Check your username and password."));
+      const failureKind = classifySignInFailure(err);
+      if (failureKind === "unavailable") {
+        setError("ClinBridge could not reach the authentication service. Check your connection and try again.");
+      } else if (failureKind === "credentials") {
+        setError("Sign-in was not successful. Check your username and password, then try again.");
+      } else if (failureKind === "session") {
+        setError("Your credentials were accepted, but ClinBridge could not verify your session. Try again. Your sign-in attempt was not completed.");
+      } else {
+        setError(getErrorMessage(err, "Sign-in could not be completed. Try again."));
+      }
     } finally {
       setLoading(false);
     }
   };
 
+  const prepareDemoAccess = () => {
+    setDemoMode(true);
+    setError("");
+    usernameRef.current?.focus();
+  };
+
   return (
-    <div className="min-h-screen bg-[#F5F0E8] flex items-center justify-center px-4">
-      <div className="bg-white rounded-2xl border border-[#E5DFD1] shadow-sm p-8 w-full max-w-md">
-        <Link to="/" className="inline-flex items-center gap-1 text-sm text-[#4B5147] hover:text-[#1E4634]" data-testid="login-back">
-          <ArrowLeft className="h-3.5 w-3.5" /> Back
-        </Link>
-        <div className="flex items-center gap-2 mt-4">
-          <Heart className="h-5 w-5 text-[#2F6B4F] fill-[#2F6B4F]/20" />
-          <span className="font-serif-display text-xl">ClinBridge</span>
+    <main className="welcome-page">
+      <section className="welcome-story" aria-labelledby="welcome-title">
+        <div className="welcome-story__topline">
+          <BrandMark />
+          <span className="welcome-story__edition">Clinical referral coordination</span>
         </div>
-        <h1 className="font-serif-display text-3xl mt-3 text-[#1E241F]">Welcome to ClinBridge</h1>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-3">
-          <div>
-            <label className="block text-xs text-[#8A8577] mb-1" htmlFor="username">Username</label>
-            <input
-              id="username"
-              data-testid={LOGIN.emailInput}
-              type="text"
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. dr.deshmukh"
-              className="w-full px-3 py-2 border border-[#E5DFD1] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#2F6B4F]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-[#8A8577] mb-1" htmlFor="password">Password</label>
-            <input
-              id="password"
-              data-testid={LOGIN.passwordInput}
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full px-3 py-2 border border-[#E5DFD1] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#2F6B4F]"
-            />
+        <div className="welcome-story__content">
+          <div className="welcome-kicker"><span /> CLINICAL HANDOVER WORKSPACE</div>
+          <h1 id="welcome-title">From referral note to <em>reviewed handover.</em></h1>
+          <p className="welcome-story__summary">
+            ClinBridge organizes referral information, surfaces what needs attention, and keeps clinician review connected to handover coordination.
+          </p>
+          <WorkflowPreview />
+        </div>
+
+        <footer className="welcome-story__footer">
+          <ShieldCheck aria-hidden="true" />
+          <span><strong>Clinician oversight is built in.</strong> AI may organize documentation; it does not diagnose or recommend treatment.</span>
+        </footer>
+      </section>
+
+      <section className="welcome-access" aria-labelledby="sign-in-title">
+        <div className="welcome-access__mobile-brand"><BrandMark compact /></div>
+        <div className="login-panel">
+          <div className="login-panel__intro">
+            <div className="login-panel__overline">WORKSPACE ACCESS <span>•</span> SECURE SIGN-IN</div>
+            <h2 id="sign-in-title">Sign in to continue</h2>
+            <p>Use the account provided by your organization.</p>
           </div>
 
-          {error && (
-            <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
-              {error}
+          {sessionNotice && <div className="cb-alert cb-alert--notice" role="status">{sessionNotice}</div>}
+
+          <form onSubmit={handleSubmit} className="login-form" noValidate aria-busy={loading}>
+            <div className="cb-field">
+              <label htmlFor="username">Username</label>
+              <input
+                ref={usernameRef}
+                id="username"
+                data-testid={LOGIN.emailInput}
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                aria-describedby={demoMode ? "demo-account-hint" : undefined}
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                placeholder="Enter your username"
+                disabled={loading}
+              />
+              {demoMode && <p className="cb-field__helper" id="demo-account-hint">Enter the credentials supplied for your authorized demo account.</p>}
             </div>
-          )}
+            <div className="cb-field">
+              <div className="cb-field__label-row">
+                <label htmlFor="password">Password</label>
+                <span><LockKeyhole aria-hidden="true" /> Protected sign-in</span>
+              </div>
+              <input
+                id="password"
+                data-testid={LOGIN.passwordInput}
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Enter your password"
+                disabled={loading}
+              />
+            </div>
 
-          <button
-            type="submit"
-            data-testid={LOGIN.submitButton}
-            disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#2F6B4F] hover:bg-[#1E4634] text-white px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
-          >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loading ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
+            {error && <div className="cb-alert cb-alert--error" role="alert"><strong>Sign-in issue</strong><span>{error}</span></div>}
 
-        <p className="text-[11px] text-[#8A8577] mt-4 leading-relaxed">
-          Demo accounts: <code>admin</code>, <code>dr.deshmukh</code> (referring clinician),{" "}
-          <code>dr.rao</code> (receiving clinician), <code>coordinator1</code>. See the README for the
-          shared demo password. Change it before any non-local deployment.
-        </p>
-      </div>
-    </div>
+            <ActionButton
+              type="submit"
+              data-testid={LOGIN.submitButton}
+              disabled={loading}
+              className="login-form__submit"
+            >
+              {loading ? <><LoaderCircle className="animate-spin" aria-hidden="true" /> Signing in…</> : <>Sign in <ArrowRight aria-hidden="true" /></>}
+            </ActionButton>
+          </form>
+
+          <div className="demo-access">
+            <div className="demo-access__heading">
+              <span className="demo-access__icon"><Workflow aria-hidden="true" /></span>
+              <span><small>DEMO ENVIRONMENT</small><strong>Explore the synthetic workflow</strong></span>
+            </div>
+            <p className="demo-access__description">Run deterministic scenarios with synthetic referral information. No real patient information or external AI provider is used for the core demo.</p>
+            <div className="demo-access__footer">
+              <span className="demo-access__authorization"><LockKeyhole aria-hidden="true" /> Demo access is enforced by the server.</span>
+              <ActionButton type="button" variant="secondary" onClick={prepareDemoAccess} disabled={loading}>
+                Show demo sign-in instructions <ArrowRight aria-hidden="true" />
+              </ActionButton>
+            </div>
+          </div>
+
+        </div>
+
+        <footer className="welcome-access__footer">ClinBridge · Intelligent Clinical Handover &amp; Referral Coordination</footer>
+      </section>
+    </main>
   );
 }

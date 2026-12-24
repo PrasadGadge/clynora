@@ -19,7 +19,8 @@ from starlette.testclient import TestClient
 from app import db
 from app.main import app
 from app.auth import create_token
-from app.schemas.referral import ReferralRecord
+from app.schemas.referral import ExtractedReferral, ReferralRecord
+from tests import stub_telemetry
 
 
 @pytest.fixture
@@ -28,6 +29,8 @@ def phase_c_client(monkeypatch):
         temp_path = f.name
 
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{temp_path}")
+    monkeypatch.setenv("CLINBRIDGE_ENVIRONMENT", "test")
+    monkeypatch.setenv("CLINBRIDGE_DEMO_PASSWORD", "ClinBridgeDemo#2026")
     db.init_db()
     with TestClient(app) as client:
         yield client
@@ -78,6 +81,81 @@ def test_manual_referral_creation(phase_c_client):
     event_types = [e["event_type"] for e in events]
     assert "referral_created" in event_types
     assert "validation_completed" in event_types
+
+
+def test_manual_preview_returns_validation_without_persisting(phase_c_client):
+    token = create_token("dr.deshmukh", "referring_clinician")
+    headers = {"Authorization": f"Bearer {token}"}
+    before = db.list_all_referrals()
+    response = phase_c_client.post("/api/referrals/manual/preview", json={
+        "reason_for_referral": "Cardiology review",
+        "allergies": [],
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["intake_source"] == "manual"
+    assert body["validation"]["quality_score"] >= 0
+    assert body["extracted"]["background"]["allergies"] == []
+    assert len(db.list_all_referrals()) == len(before)
+    assert body.get("referral_id") is None
+
+
+def test_demo_preview_is_deterministic_and_does_not_write(phase_c_client, monkeypatch):
+    from app.api import referrals as referral_api
+
+    monkeypatch.setattr(referral_api, "extract_clinical_fields_with_telemetry", lambda _text: (_ for _ in ()).throw(AssertionError("demo preview must not call AI")))
+    token = create_token("admin", "admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    before = db.list_all_referrals()
+    first = phase_c_client.get("/api/demo/scenarios/med-allergy/preview", headers=headers)
+    second = phase_c_client.get("/api/demo/scenarios/med-allergy/preview", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.json()["ai_extraction_status"] == "not_used"
+    assert first.json()["mode"] == "deterministic synthetic scenario"
+    assert first.json()["privacy"]["processed_locally"] is True
+    assert first.json()["privacy"]["external_transmission"] is False
+    assert first.json()["validation"] == second.json()["validation"]
+    assert first.json()["validation"]["potential_conflicts"]
+    assert len(db.list_all_referrals()) == len(before)
+
+
+def test_demo_preview_respects_demo_account_and_creation_role_policy(phase_c_client):
+    from app.auth import hash_password
+    db.create_user("preview.regular", hash_password("test-password"), "referring_clinician", "Regular User", is_demo=0)
+    regular = create_token("preview.regular", "referring_clinician")
+    response = phase_c_client.get(
+        "/api/demo/scenarios/clean-cardio/preview",
+        headers={"Authorization": f"Bearer {regular}"},
+    )
+    assert response.status_code == 403
+
+
+def test_text_preview_uses_configured_extraction_without_persisting(phase_c_client, monkeypatch):
+    from app.api import referrals as referral_api
+    from app.schemas.referral import ExtractedReferral
+
+    monkeypatch.setattr(referral_api, "extract_clinical_fields_with_telemetry", lambda _text: (ExtractedReferral(), stub_telemetry()))
+    token = create_token("dr.deshmukh", "referring_clinician")
+    headers = {"Authorization": f"Bearer {token}"}
+    before = db.list_all_referrals()
+    response = phase_c_client.post("/api/referrals/preview", json={"raw_text": "Synthetic referral note"}, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["intake_source"] == "ai"
+    assert response.json()["ai_extraction_status"] == "success"
+    assert len(db.list_all_referrals()) == len(before)
+
+    from app.auth import hash_password
+    db.create_user("preview.coordinator", hash_password("test-password"), "coordinator", "Coordinator", is_demo=0)
+    coordinator = create_token("preview.coordinator", "coordinator")
+    denied = phase_c_client.post("/api/referrals/preview", json={"raw_text": "Synthetic note"}, headers={"Authorization": f"Bearer {coordinator}"})
+    assert denied.status_code == 403
+
+    receiving = create_token("dr.rao", "receiving_clinician")
+    response = phase_c_client.get(
+        "/api/demo/scenarios/clean-cardio/preview",
+        headers={"Authorization": f"Bearer {receiving}"},
+    )
+    assert response.status_code == 403
 
 
 def test_manual_referral_missing_optional_vs_critical_fields(phase_c_client):

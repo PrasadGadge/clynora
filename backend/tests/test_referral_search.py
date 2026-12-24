@@ -36,6 +36,7 @@ def test_db_client(monkeypatch):
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+    monkeypatch.setenv("CLINBRIDGE_ENVIRONMENT", "test")
     monkeypatch.setenv("CLINBRIDGE_SECRET_KEY", "test-secret-key-phase-g")
     monkeypatch.setenv("CLINBRIDGE_DEMO_PASSWORD", "ClinBridgeDemo#2026")
 
@@ -340,7 +341,7 @@ def test_search_never_invokes_llm_extraction(test_db_client, monkeypatch):
         called = True
         raise RuntimeError("LLM extraction should never be called during search!")
 
-    monkeypatch.setattr("app.services.extractor.extract_clinical_fields", fail_if_called)
+    monkeypatch.setattr("app.api.referrals.extract_clinical_fields_with_telemetry", fail_if_called)
 
     res = test_db_client.get("/api/referrals?q=cardiology&status=created", headers=_auth_headers(token))
     assert res.status_code == 200
